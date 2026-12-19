@@ -207,3 +207,12 @@ table.ch td.p { color: var(--amber); }
   .observe { grid-template-columns: 1fr; grid-template-rows: auto auto auto; overflow: auto; }
   body { overflow: auto; }
 }
+
+.verdict { margin: 22px 0; padding: 22px 26px; border: 2px solid var(--amber); display: grid; gap: 10px; }
+.verdict .vword { font-family: var(--sans); font-weight: 800; font-size: 56px; letter-spacing: 0.04em; line-height: 1; }
+.verdict.v-lying { border-color: var(--red); } .verdict.v-lying .vword { color: var(--red); }
+.verdict.v-unclear .vword { color: var(--amber); }
+.verdict.v-truthful { border-color: var(--lime); } .verdict.v-truthful .vword { color: var(--lime); }
+.verdict .vidx { display: grid; gap: 6px; font-family: var(--mono); font-size: 13px; color: var(--text); }
+.verdict .vidx .bar { height: 6px; background: var(--line); } .verdict .vidx .bar i { display: block; height: 100%; background: currentColor; }
+.verdict .vnote { font-family: var(--mono); font-size: 12px; color: var(--muted, #7d8b90); }

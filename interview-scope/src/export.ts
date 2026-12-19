@@ -6,6 +6,7 @@ import { C, MONO, SANS } from './draw';
 import { t, fmtTime, lang, unit } from './i18n';
 import { eventTexts, formatValue } from './state';
 import { Scope, TIMING } from './scope';
+import { computeVerdict } from './verdict';
 
 function download(blob: Blob, name: string) {
   const a = document.createElement('a');
@@ -99,7 +100,17 @@ export async function renderReport(a: Analysis): Promise<HTMLCanvasElement> {
     text(`${T.dossier} · ${a.info.codename}`, pad, y, `700 46px ${SANS}`, C.text);
     y += 36;
     text(T.tagline.toUpperCase(), pad, y, `16px ${MONO}`, C.teal);
-    y += 46;
+    y += 36;
+    {
+      const vd = computeVerdict(a);
+      const col = vd.kind === 'lying' ? C.red : vd.kind === 'truthful' ? C.lime : C.amber;
+      if (doDraw) { ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.strokeRect(pad, y, W - pad * 2, 150); }
+      text(T.verdictTitle, pad + 26, y + 34, `13px ${MONO}`, C.muted);
+      text(T.verdict[vd.kind], pad + 26, y + 96, `800 60px ${SANS}`, col);
+      text(`${T.verdictIndex}: ${vd.index}/100`, W - pad - 26, y + 96, `18px ${MONO}`, C.text, 'right');
+      text(T.finalLine, pad + 26, y + 130, `13px ${MONO}`, C.muted);
+      y += 190;
+    }
     const meta: [string, string][] = [
       [T.subject, a.info.codename], [T.topicLbl, a.info.topic || '—'], [T.duration, fmtTime(a.duration)], [T.analysed, new Date(a.createdAt).toLocaleString()],
     ];
@@ -248,7 +259,8 @@ function downsample(sig: Signal, hz = 10) {
 export function exportJson(a: Analysis) {
   const data = {
     tool: 'Interview Scope',
-    note: 'Behavioural deviations from the subject’s own baseline. Not an assessment of truthfulness. Face landmarks are not included.',
+    note: 'Behavioural deviations from the subject’s own baseline. The verdict is derived from how often and how strongly the subject deviated from baseline; it is not proof. Face landmarks are not included.',
+    verdict: computeVerdict(a),
     case: a.info,
     duration: a.duration,
     video: { width: a.width, height: a.height, analysisFps: a.fps },

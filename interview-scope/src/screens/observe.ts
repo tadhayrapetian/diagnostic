@@ -1,4 +1,5 @@
 import { h, typeInto, type Screen } from '../dom';
+import { computeVerdict } from '../verdict';
 import { t, fmtTime, unit } from '../i18n';
 import { app, eventTexts, formatValue, go, onTexts } from '../state';
 import { Scope, TIMING } from '../scope';
@@ -184,6 +185,7 @@ export class ObserveScreen implements Screen {
     this.side.replaceChildren(
       h('div', { class: 'cu-head' }, h('span', { class: 'label', style: 'color:var(--lime)' }, `● ${T.monitoring}`), this.segs(a, nextIdx - 1)),
       h('div', {}, h('div', { class: 'label' }, a.info.codename), h('h2', { class: 'obs-title', style: 'font-size:24px' }, a.info.topic || '—')),
+      (() => { const vd = computeVerdict(a); return h('div', { class: `verdict v-${vd.kind}`, style: 'margin:0;padding:12px 14px' }, h('div', { class: 'label' }, T.verdictTitle), h('div', { class: 'vword', style: 'font-size:30px' }, T.verdict[vd.kind]), h('div', { class: 'vidx' }, `${T.verdictIndex}: ${vd.index}/100`)); })(),
       h('div', { class: 'label' }, T.nextEvent),
       a.events.length
         ? h('div', { class: 'mon-list' }, ...a.events.map((e, i) => {

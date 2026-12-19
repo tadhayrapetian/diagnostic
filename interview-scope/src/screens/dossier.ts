@@ -4,6 +4,7 @@ import { app, eventTexts, formatValue, go, openEvent, onTexts } from '../state';
 import { CUES } from '../cues';
 import { exportJson, exportPdf, exportPng, recordReplay, channelValue, frequentCues, type RecordJob } from '../export';
 import { sfx } from '../sound';
+import { computeVerdict } from '../verdict';
 
 export class DossierScreen implements Screen {
   private root!: HTMLElement;
@@ -50,10 +51,18 @@ export class DossierScreen implements Screen {
     ];
     const freq = frequentCues(a);
     const maxC = Math.max(1, ...freq.map((f) => f[1]));
+    const vd = computeVerdict(a);
+    const verdictBox = h('div', { class: `verdict v-${vd.kind}` },
+      h('div', { class: 'label' }, T.verdictTitle),
+      h('div', { class: 'vword' }, T.verdict[vd.kind]),
+      h('div', { class: 'vidx' }, h('span', {}, `${T.verdictIndex}: ${vd.index}/100`), h('div', { class: 'bar' }, h('i', { style: `width:${vd.index}%` }))),
+      h('div', { class: 'vnote' }, T.finalLine),
+    );
     const doc = h('div', { class: 'dossier corners' },
       h('div', { class: 'd-head' },
         h('div', {}, h('span', { class: 'stamp' }, T.classified), h('h1', {}, `${T.dossier} · ${a.info.codename}`), h('div', { class: 'label teal' }, T.tagline)),
       ),
+      verdictBox,
       h('div', { class: 'd-meta' }, ...meta.map(([k, v]) => h('div', {}, h('div', { class: 'label' }, k), h('div', { class: 'v' }, v)))),
       h('div', { class: 'mono amber', style: 'font-size:13px' }, `${T.baselineWin}: ${fmtTime(a.baseline.start)}–${fmtTime(a.baseline.end)} · z > 2.5 · > 150 ms`),
       h('div', { class: 'd-sec' }, h('h3', {}, T.channels),
@@ -92,7 +101,6 @@ export class DossierScreen implements Screen {
           h('span', { class: 'teal' }, String(n)),
         ))),
       ),
-      h('div', { class: 'final' }, T.finalLine),
     );
     this.root.replaceChildren(h('div', { class: 'dossier-wrap' }, exports, doc));
   }
