@@ -16,8 +16,18 @@ const scan = {
   tele: {} as Record<string, string>,
   started: 0,
   view: null as ScanScreen | null,
-  signal: { cancelled: false },
+  signal: { cancelled: false } as { cancelled: boolean; onCancel?: () => void },
 };
+
+// rough share of total wall time per stage, used for the overall bar and the estimate
+const WEIGHT: Record<StageId, number> = { audio: 0.03, transcript: 0.27, face: 0.3, body: 0.3, voice: 0.04, baseline: 0.03, events: 0.03 };
+function overall() {
+  return STAGES.reduce((a, s) => a + WEIGHT[s] * scan.progress[s], 0);
+}
+function mmss(sec: number) {
+  const m = Math.floor(sec / 60);
+  return `${m}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+}
 
 function stamp() {
   const s = (performance.now() - scan.started) / 1000;
@@ -86,6 +96,7 @@ function start() {
 /** cancel any running scan and clear its state before a new case */
 export function resetScan() {
   scan.signal.cancelled = true;
+  scan.signal.onCancel?.();
   scan.running = false;
   scan.error = '';
 }
@@ -97,7 +108,9 @@ export class ScanScreen implements Screen {
   private canvas!: HTMLCanvasElement;
   private numEl!: HTMLElement;
   private left!: HTMLElement;
+  private overallEl!: HTMLElement;
   private flicker = 0;
+  private clock = 0;
 
   mount(root: HTMLElement) {
     const T = t();
@@ -106,7 +119,8 @@ export class ScanScreen implements Screen {
     this.numEl = h('div', { class: 'stage-num' });
     const stageBox = h('div', { class: 'scan-stage panel corners' }, this.canvas, h('div', { class: 'scanline-bar' }), h('div', { class: 'stage-tag' }, `● ${T.scanning} · ${app.caseInfo?.codename ?? ''}`), this.numEl);
     this.stagesEl = h('div', { class: 'stages panel' });
-    this.left = h('div', { class: 'scan-left' }, stageBox, this.stagesEl);
+    this.overallEl = h('div', { class: 'overall' });
+    this.left = h('div', { class: 'scan-left' }, stageBox, this.overallEl, this.stagesEl);
     this.logEl = h('div', { class: 'log' });
     this.teleEl = h('div', { class: 'tele' });
     root.append(h('div', { class: 'scan' },
@@ -123,11 +137,13 @@ export class ScanScreen implements Screen {
     if (app.scanning && !scan.running && !scan.error) start();
     if (scan.error) this.showError();
     this.flicker = window.setInterval(() => this.flickerNumbers(), 120);
+    this.clock = window.setInterval(() => this.updateOverall(), 1000);
   }
 
   unmount() {
     scan.view = null;
     clearInterval(this.flicker);
+    clearInterval(this.clock);
   }
 
   private drawIdle() {
@@ -139,8 +155,26 @@ export class ScanScreen implements Screen {
     ctx.fillText('AWAITING FRAMES…', 20, 30);
   }
 
+  updateOverall() {
+    const T = t();
+    const p = overall();
+    const el = (performance.now() - scan.started) / 1000;
+    const eta = p > 0.08 && scan.running ? (el / p) * (1 - p) : NaN;
+    const abort = h('button', { class: 'btn ghost small', onclick: () => { resetScan(); app.scanning = false; emit(); go('briefing'); } }, T.abort);
+    this.overallEl.replaceChildren(...[
+      h('div', { class: 'ov-top' },
+        h('span', { class: 'label', style: 'color:var(--text)' }, `${T.overall} ${Math.floor(p * 100)}%`),
+        h('span', { class: 'mono ov-time' }, scan.started ? `${mmss(el)} ${T.elapsed}${isFinite(eta) ? ` · ${T.eta} ${mmss(eta)}` : ''}` : ''),
+        scan.running ? abort : null,
+      ),
+      h('div', { class: 'bar big' }, h('i', { style: `width:${(p * 100).toFixed(1)}%` })),
+      scan.running && p < 0.1 ? h('div', { class: 'note' }, T.firstRun) : null,
+    ].filter((x): x is HTMLDivElement => !!x));
+  }
+
   updateStages() {
     const T = t();
+    this.updateOverall();
     this.stagesEl.replaceChildren(...STAGES.map((s) => {
       const v = scan.progress[s];
       const cls = v >= 1 ? 'stage done' : v > 0 ? 'stage active' : 'stage';
@@ -205,7 +239,11 @@ export class ScanScreen implements Screen {
     this.left.prepend(h('div', { class: 'panel error-box' },
       h('h3', {}, T.errorTitle),
       h('div', { class: 'mono', style: 'font-size:13px;margin-bottom:14px' }, scan.error),
-      h('button', { class: 'btn ghost small', onclick: () => go('briefing') }, T.retry),
+      h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' },
+        h('button', { class: 'btn small', onclick: () => { scan.error = ''; app.scanning = true; this.left.querySelector('.error-box')?.remove(); start(); } }, T.retrySame),
+        h('button', { class: 'btn ghost small', onclick: () => go('briefing') }, T.retry),
+      ),
     ));
+    this.updateOverall();
   }
 }

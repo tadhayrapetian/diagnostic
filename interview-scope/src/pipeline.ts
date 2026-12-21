@@ -59,24 +59,40 @@ function loadVideo(url: string): Promise<HTMLVideoElement> {
     v.muted = true;
     v.playsInline = true;
     v.preload = 'auto';
+    const timer = setTimeout(() => reject(new Error('The video did not load within 30 s. Try converting it to MP4 (H.264).')), 30000);
+    v.onloadeddata = () => {
+      clearTimeout(timer);
+      if (!v.videoWidth || !isFinite(v.duration)) reject(new Error('This file has no readable video track. Try converting it to MP4 (H.264).'));
+      else resolve(v);
+    };
+    v.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error('This video format cannot be decoded by the browser. Try converting it to MP4 (H.264).'));
+    };
     v.src = url;
-    v.onloadeddata = () => resolve(v);
-    v.onerror = () => reject(new Error('This video format cannot be decoded by the browser.'));
   });
 }
 
+/** seek and wait for the frame; gives up after 4 s so one bad keyframe cannot stall the scan */
 function seek(v: HTMLVideoElement, t: number): Promise<void> {
   return new Promise((resolve) => {
     const done = () => {
+      clearTimeout(timer);
       v.removeEventListener('seeked', done);
       resolve();
     };
+    const timer = setTimeout(done, 4000);
     v.addEventListener('seeked', done);
     v.currentTime = t;
   });
 }
 
-export async function runPipeline(info: CaseInfo, url: string, hooks: PipelineHooks, signal: { cancelled: boolean }): Promise<Analysis> {
+const MAX_FILE = 2e9;
+
+export async function runPipeline(info: CaseInfo, url: string, hooks: PipelineHooks, signal: { cancelled: boolean; onCancel?: () => void }): Promise<Analysis> {
+  if (info.file.size > MAX_FILE) throw new Error(`The file is ${(info.file.size / 1e9).toFixed(1)} GB. Files over 2 GB do not fit in browser memory: export a shorter clip or 1080p version.`);
+  const workers: Worker[] = [];
+  signal.onCancel = () => workers.forEach((w) => w.terminate());
   const video = await loadVideo(url);
   const duration = video.duration;
   const W = video.videoWidth, H = video.videoHeight;
@@ -90,13 +106,14 @@ export async function runPipeline(info: CaseInfo, url: string, hooks: PipelineHo
 
   // 2. speech + voice in parallel workers
   const whisper = new WhisperWorker();
+  workers.push(whisper);
   const transcriptP = runWorker<{ transcript: Transcript }>(whisper, { samples: samples.slice(), sr: SR, lang: info.speechLang }, [], (m) => {
     if (m.type === 'progress') {
       hooks.progress('transcript', 0.15 + 0.85 * (m.value as number));
       const p = String(m.partial ?? '').trim();
       if (p) hooks.log(`ASR › ${p.slice(0, 90)}`);
     } else if (m.type === 'download') hooks.progress('transcript', 0.15 * (m.value as number));
-    else if (m.type === 'log') hooks.log(String(m.msg));
+    else if (m.type === 'log') hooks.log(String(m.msg), m.cls as 'wr' | undefined);
   }).then((r) => {
     hooks.progress('transcript', 1);
     hooks.log(`TRANSCRIPT: ${r.transcript.words.length} WORDS WITH TIMESTAMPS`, 'hl');
@@ -111,6 +128,7 @@ export async function runPipeline(info: CaseInfo, url: string, hooks: PipelineHo
   });
 
   const audioW = new AudioWorker();
+  workers.push(audioW);
   const audioP = runWorker<{ features: AudioFeatures }>(audioW, { samples, sr: SR }, [], (m) => {
     if (m.type === 'progress') hooks.progress('voice', m.value as number);
   }).then((r) => {
@@ -127,12 +145,14 @@ export async function runPipeline(info: CaseInfo, url: string, hooks: PipelineHo
   const faces: (FaceFrame | null)[] = new Array(nFrames).fill(null);
   const bodies: BodyFrame[] = new Array(nFrames);
   const vision = new VisionWorker();
+  workers.push(vision);
   const ready = new Promise<void>((resolve, reject) => {
     vision.onmessage = (e) => {
       if (e.data.type === 'ready') resolve();
-      else if (e.data.type === 'log') hooks.log(String(e.data.msg));
-      else if (e.data.type === 'error') reject(new Error(e.data.msg));
+      else if (e.data.type === 'log') hooks.log(String(e.data.msg), e.data.cls);
+      else if (e.data.type === 'error') reject(new Error(`Face tracker failed to start: ${e.data.msg}`));
     };
+    vision.onerror = (e) => reject(new Error(`Face tracker failed to start: ${e.message || 'worker error'}`));
   });
   vision.postMessage({ type: 'init', wasmBase: new URL('/mediapipe', location.href).href });
   await ready;
@@ -172,12 +192,15 @@ export async function runPipeline(info: CaseInfo, url: string, hooks: PipelineHo
         bodies[m.idx] = { t: m.idx * frameDt, hands: [], pose: null };
         done++;
         pending--;
+        errors++;
         resolveSlot?.();
+        if (errors === 1) hooks.log(`FRAME SKIPPED: ${m.msg}`, 'wr');
         if (done === nFrames) resolve();
-      }
+      } else if (m.type === 'log') hooks.log(String(m.msg), m.cls);
     };
-    vision.onerror = (e) => reject(new Error(e.message));
+    vision.onerror = (e) => reject(new Error(`Face tracker crashed: ${e.message || 'worker error'}`));
   });
+  let errors = 0;
   let lastLog = 0;
   for (let i = 0; i < nFrames; i++) {
     if (signal.cancelled) throw new Error('cancelled');
@@ -185,7 +208,12 @@ export async function runPipeline(info: CaseInfo, url: string, hooks: PipelineHo
     await seek(video, t);
     const bitmap = await createImageBitmap(video, { resizeWidth: bw, resizeHeight: bh, resizeQuality: 'medium' });
     if (i % 3 === 0) previews.set(i, await createImageBitmap(video, { resizeWidth: Math.round(bw / 2), resizeHeight: Math.round(bh / 2) }));
-    while (pending >= 2) await new Promise<void>((r) => (resolveSlot = r));
+    const waitStart = performance.now();
+    while (pending >= 2) {
+      await Promise.race([new Promise<void>((r) => (resolveSlot = r)), new Promise((r) => setTimeout(r, 1000))]);
+      if (signal.cancelled) throw new Error('cancelled');
+      if (performance.now() - waitStart > 60000) throw new Error('The face tracker stopped responding for 60 s. Close other heavy tabs and try again.');
+    }
     pending++;
     vision.postMessage({ type: 'frame', t, idx: i, bitmap }, [bitmap]);
     if (t - lastLog > 5) {
@@ -193,8 +221,9 @@ export async function runPipeline(info: CaseInfo, url: string, hooks: PipelineHo
       hooks.log(`SCAN ${fmt(t)} · MESH ${faces[Math.max(0, done - 1)] ? 'LOCKED' : 'SEARCHING'}`);
     }
   }
-  await allDone;
+  await Promise.race([allDone, new Promise((_, rej) => setTimeout(() => rej(new Error('The face tracker stopped responding.')), 60000 + pending * 30000))]);
   vision.terminate();
+  if (errors > nFrames * 0.5) throw new Error(`Face tracking failed on ${errors} of ${nFrames} frames.`);
   for (let i = 0; i < nFrames; i++) if (!bodies[i]) bodies[i] = { t: i * frameDt, hands: [], pose: null };
   if (faceCount < nFrames * 0.1) hooks.log('FACE NOT FOUND IN MOST FRAMES', 'wr');
   else hooks.log(`FACE LOCK ${Math.round((faceCount / nFrames) * 100)}% OF FRAMES`, 'hl');
@@ -205,6 +234,7 @@ export async function runPipeline(info: CaseInfo, url: string, hooks: PipelineHo
   hooks.progress('baseline', 0.3);
   hooks.log('CALIBRATING PERSONAL BASELINE…');
   const aw = new AnalysisWorker();
+  workers.push(aw);
   const res = await runWorker<{ out: AnalysisOutput }>(aw, {
     faces, bodies, frameDt, audio, transcript, aspect: W / H, width: W, height: H, duration, keyMoments: info.keyMoments,
   }, [], () => {});

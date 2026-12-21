@@ -44,3 +44,11 @@ export function typeInto(el: HTMLElement, text: string, cps = 60, onDone?: () =>
     el.textContent = text;
   };
 }
+
+/** short message in the corner; kind 'err' is red */
+export function toast(msg: string, kind: 'ok' | 'err' = 'ok') {
+  const el = h('div', { class: `toast ${kind}` }, msg);
+  document.body.append(el);
+  setTimeout(() => el.classList.add('out'), kind === 'err' ? 7000 : 3000);
+  setTimeout(() => el.remove(), kind === 'err' ? 7600 : 3600);
+}

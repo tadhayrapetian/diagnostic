@@ -1,4 +1,4 @@
-import { h, type Screen } from '../dom';
+import { h, toast, type Screen } from '../dom';
 import { t, fmtTime, lang, unit } from '../i18n';
 import { app, eventTexts, formatValue, go, openEvent, onTexts } from '../state';
 import { CUES } from '../cues';
@@ -32,7 +32,12 @@ export class DossierScreen implements Screen {
     const busy = (btn: HTMLButtonElement, fn: () => Promise<void> | void) => async () => {
       btn.disabled = true;
       sfx.click();
-      try { await fn(); } finally { btn.disabled = false; }
+      try {
+        await fn();
+      } catch (err) {
+        console.error(err);
+        toast(`${T.exportFailed}: ${err instanceof Error ? err.message : String(err)}`, 'err');
+      } finally { btn.disabled = false; }
     };
     const mk = (label: string, fn: () => Promise<void> | void) => {
       const b = h('button', { class: 'btn ghost small' }, `⬇ ${label}`) as HTMLButtonElement;
@@ -56,6 +61,7 @@ export class DossierScreen implements Screen {
       h('div', { class: 'label' }, T.verdictTitle),
       h('div', { class: 'vword' }, T.verdict[vd.kind]),
       h('div', { class: 'vidx' }, h('span', {}, `${T.verdictIndex}: ${vd.index}/100`), h('div', { class: 'bar' }, h('i', { style: `width:${vd.index}%` }))),
+      vd.trust < 1 ? h('div', { class: 'vnote amber' }, T.shortNote.replace('{p}', String(Math.round(vd.trust * 100)))) : null,
       h('div', { class: 'vnote' }, T.finalLine),
     );
     const doc = h('div', { class: 'dossier corners' },
@@ -111,7 +117,7 @@ export class DossierScreen implements Screen {
     const pct = h('div', { class: 'bar' }, h('i'));
     const txt = h('div', { class: 'mono', style: 'font-size:13px' }, '0%');
     const cancel = h('button', { class: 'btn ghost small' }, T.cancel);
-    const modal = h('div', { class: 'modal' }, h('div', { class: 'box panel corners' }, h('div', { class: 'label lime' }, `● ${T.recording}`), pct, txt, cancel));
+    const modal = h('div', { class: 'modal' }, h('div', { class: 'box panel corners' }, h('div', { class: 'label lime' }, `● ${T.recording}`), pct, txt, h('div', { class: 'note' }, T.recNote), cancel));
     document.body.append(modal);
     this.job = recordReplay(a, app.videoUrl, (p) => {
       (pct.firstChild as HTMLElement).style.width = `${p * 100}%`;

@@ -51,7 +51,7 @@ export class Scope {
   private ownLoop: boolean;
 
   constructor(public canvas: HTMLCanvasElement, public video: HTMLVideoElement, public a: Analysis, opts: { maxWidth?: number; ownLoop?: boolean } = {}) {
-    const scale = Math.min(1, (opts.maxWidth ?? 1280) / a.width);
+    const scale = Math.min(1, (opts.maxWidth ?? 1280) / Math.max(a.width, a.height));
     this.W = canvas.width = Math.round(a.width * scale);
     this.H = canvas.height = Math.round(a.height * scale);
     this.ctx = canvas.getContext('2d')!;
@@ -62,6 +62,13 @@ export class Scope {
 
   destroy() {
     cancelAnimationFrame(this.raf);
+  }
+
+  /** canvas pixels per unit of HUD size: on screen, keep labels the same CSS size whatever the video
+   *  resolution or orientation; offscreen (export), size them from the long side of the frame */
+  private uiScale(): number {
+    const cw = this.canvas.clientWidth;
+    return cw > 0 ? (this.W / cw) * 0.8 : Math.max(this.W, this.H) / 1280;
   }
 
   private loop = (now: number) => {
@@ -220,7 +227,7 @@ export class Scope {
     const t = ev ? ev.t : video.currentTime;
     const face = this.faceAt(t);
     const T = tr();
-    const s = W / 1280; // UI scale
+    const s = this.uiScale();
     const fs = (n: number) => Math.max(9, Math.round(n * s * 1.25));
 
     if (ev) {
@@ -286,7 +293,7 @@ export class Scope {
   private drawZone(ev: KeyEvent, face: FaceFrame | null, map: Mapper, alpha: number) {
     const ctx = this.ctx;
     const W = this.W, H = this.H;
-    const s = W / 1280;
+    const s = this.uiScale();
     const def = CUES[ev.cue];
     alpha = Math.max(0, Math.min(1, alpha));
     if (alpha <= 0) return;
@@ -453,7 +460,7 @@ export class Scope {
   private drawWave(ev: KeyEvent) {
     const ctx = this.ctx;
     const W = this.W, H = this.H;
-    const s = W / 1280;
+    const s = this.uiScale();
     const au = this.a.audio;
     const w = W * 0.42, h = 64 * s + 20;
     const x0 = W / 2 - w / 2, y0 = H - 70 * s - h - 40;

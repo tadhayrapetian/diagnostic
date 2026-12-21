@@ -52,7 +52,11 @@ export function openEvent(idx: number) {
 
 export function eventTexts(ev: KeyEvent): EventTexts {
   const l = lang();
-  return ev.claude?.[l] ?? cueText(ev.cue, l, ev.id * 7 + Math.round(ev.t));
+  if (ev.claude?.[l]) return ev.claude[l]!;
+  // the n-th moment with the same cue takes the n-th wording, so repeats never read word for word the same
+  const events = app.analysis?.events ?? [];
+  const occ = events.filter((e) => e.cue === ev.cue && e.t < ev.t).length;
+  return cueText(ev.cue, l, occ + (ev.cue.length % 3));
 }
 
 export function formatValue(ev: KeyEvent): { n: string; u: string; cap: string } {

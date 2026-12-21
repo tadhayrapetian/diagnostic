@@ -13,9 +13,16 @@ function post(msg: unknown) {
   (self as unknown as DedicatedWorkerGlobalScope).postMessage(msg);
 }
 
-async function load(): Promise<Asr> {
-  const hasGpu = typeof navigator !== 'undefined' && 'gpu' in navigator && !!(await (navigator as unknown as { gpu: { requestAdapter(): Promise<unknown> } }).gpu.requestAdapter().catch(() => null));
-  const device = hasGpu ? 'webgpu' : 'wasm';
+async function hasWebGpu(): Promise<boolean> {
+  try {
+    const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
+    return !!gpu && !!(await gpu.requestAdapter());
+  } catch {
+    return false;
+  }
+}
+
+async function load(device: 'webgpu' | 'wasm'): Promise<Asr> {
   const files = new Map<string, number>();
   const progress_callback = (p: { status: string; file?: string; progress?: number }) => {
     if (p.status === 'progress' && p.file) {
@@ -80,36 +87,56 @@ function dropLoops<T extends { text: string }>(ws: T[]): T[] {
 
 const LANGS: Record<string, string> = { en: 'english', ru: 'russian', hy: 'armenian' };
 
+async function transcribe(asr: Asr, samples: Float32Array, sr: number, lang: string) {
+  const cuts = cutPoints(samples, sr);
+  const words: { text: string; start: number; end: number }[] = [];
+  let text = '';
+  for (let k = 0; k < cuts.length - 1; k++) {
+    const a = cuts[k], b = cuts[k + 1];
+    const offset = a / sr;
+    const seg = samples.subarray(a, b);
+    const opts: Record<string, unknown> = { return_timestamps: 'word', task: 'transcribe' };
+    if (lang !== 'auto' && LANGS[lang]) opts.language = LANGS[lang];
+    const out = await asr(seg, opts);
+    // word timings missing while text exists means the backend dropped the attention outputs
+    if (out.text.trim().length > 8 && !(out.chunks ?? []).length) throw new Error('no word timestamps');
+    const segWords: { text: string; start: number; end: number }[] = [];
+    for (const c of out.chunks ?? []) {
+      const s = (c.timestamp[0] ?? 0) + offset;
+      let en = (c.timestamp[1] ?? c.timestamp[0] + 0.3) + offset;
+      // Whisper often stretches a word over the following silence
+      if (en - s > 1.2) en = s + Math.min(1.2, 0.12 + 0.07 * c.text.trim().length);
+      const w = c.text.trim();
+      if (w) segWords.push({ text: w, start: s, end: Math.max(en, s + 0.05) });
+    }
+    const kept = dropLoops(segWords);
+    words.push(...kept);
+    text += ' ' + kept.map((w) => w.text).join(' ');
+    post({ type: 'progress', value: (k + 1) / (cuts.length - 1), partial: out.text });
+  }
+  return { text: text.trim(), words, language: lang };
+}
+
 self.onmessage = async (e: MessageEvent) => {
   const { samples, sr, lang } = e.data as { samples: Float32Array; sr: number; lang: string };
   try {
-    const asr = await load();
-    post({ type: 'log', msg: 'VOICE MODULE ONLINE' });
-    const cuts = cutPoints(samples, sr);
-    const words: { text: string; start: number; end: number }[] = [];
-    let text = '';
-    for (let k = 0; k < cuts.length - 1; k++) {
-      const a = cuts[k], b = cuts[k + 1];
-      const offset = a / sr;
-      const seg = samples.subarray(a, b);
-      const opts: Record<string, unknown> = { return_timestamps: 'word', task: 'transcribe' };
-      if (lang !== 'auto' && LANGS[lang]) opts.language = LANGS[lang];
-      const out = await asr(seg, opts);
-      const segWords: { text: string; start: number; end: number }[] = [];
-      for (const c of out.chunks ?? []) {
-        const s = (c.timestamp[0] ?? 0) + offset;
-        let en = (c.timestamp[1] ?? c.timestamp[0] + 0.3) + offset;
-        // Whisper often stretches a word over the following silence
-        if (en - s > 1.2) en = s + Math.min(1.2, 0.12 + 0.07 * c.text.trim().length);
-        const w = c.text.trim();
-        if (w) segWords.push({ text: w, start: s, end: Math.max(en, s + 0.05) });
+    let transcript;
+    if (await hasWebGpu()) {
+      try {
+        const asr = await load('webgpu');
+        post({ type: 'log', msg: 'VOICE MODULE ONLINE (WEBGPU)' });
+        transcript = await transcribe(asr, samples, sr, lang);
+      } catch (err) {
+        post({ type: 'log', msg: `WEBGPU SPEECH FAILED (${err instanceof Error ? err.message : err}) — RETRYING ON CPU`, cls: 'wr' });
+        post({ type: 'progress', value: 0, partial: '' });
       }
-      const kept = dropLoops(segWords);
-      words.push(...kept);
-      text += ' ' + kept.map((w) => w.text).join(' ');
-      post({ type: 'progress', value: (k + 1) / (cuts.length - 1), partial: out.text });
     }
-    post({ type: 'done', transcript: { text: text.trim(), words, language: lang } });
+    if (!transcript) {
+      const asr = await load('wasm');
+      post({ type: 'log', msg: 'VOICE MODULE ONLINE (CPU)' });
+      transcript = await transcribe(asr, samples, sr, lang);
+    }
+    post({ type: 'done', transcript });
   } catch (err) {
     post({ type: 'error', msg: err instanceof Error ? err.message : String(err) });
   }

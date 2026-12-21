@@ -110,6 +110,19 @@ function analyse(samples: Float32Array, sr: number) {
       if (f0[i] > med * 1.7 || f0[i] < med * 0.6) clean[i] = med;
     }
   }
+  // speaker-level octave check: the median filter misses runs of doubled or halved pitch,
+  // so fold every frame into [0.55, 1.85] × the speaker's overall median, and drop what still falls outside
+  const voiced = Array.from(clean).filter((v) => v > 0).sort((a, b) => a - b);
+  if (voiced.length > 20) {
+    const M = voiced[voiced.length >> 1];
+    for (let i = 0; i < n; i++) {
+      let v = clean[i];
+      if (!v) continue;
+      if (v > M * 1.85) v /= 2;
+      else if (v < M * 0.55) v *= 2;
+      clean[i] = v > M * 0.5 && v < M * 2 ? v : 0;
+    }
+  }
   // frame-level jitter: mean |T_i - T_{i-1}| / mean T over 0.5 s of voiced frames
   const J = Math.round(0.5 / HOP_S);
   for (let i = J; i < n; i++) {

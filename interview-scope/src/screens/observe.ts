@@ -20,6 +20,9 @@ export class ObserveScreen implements Screen {
   private cancelTyping: (() => void)[] = [];
   private offTexts: (() => void) | null = null;
   private keyHandler = (e: KeyboardEvent) => this.onKey(e);
+  private playBtn!: HTMLButtonElement;
+  private meshBtn!: HTMLButtonElement;
+  private hudBtn!: HTMLButtonElement;
 
   mount(root: HTMLElement) {
     const a = app.analysis;
@@ -34,7 +37,18 @@ export class ObserveScreen implements Screen {
     this.stageEl = h('div', { class: 'obs-stage' + (app.hud ? '' : ' hud-hidden') }, canvas, h('div', { class: 'scanlines' }), this.sensorsEl, this.video);
     this.side = h('div', { class: 'side' });
     this.track = h('canvas', {});
-    const trackBox = h('div', { class: 'track' }, h('div', { class: 'hd' }, h('span', { class: 'label' }, T.audioLevel), h('span', { class: 'label', style: 'color:var(--dim)' }, T.keys)), this.track);
+    const btn = (label: string, title: string, fn: () => void) => {
+      const b = h('button', { class: 'ctl', title, onclick: () => { fn(); b.blur(); } }, label);
+      return b;
+    };
+    this.playBtn = btn('❚❚', 'Space', () => this.scope.togglePause());
+    this.meshBtn = btn(T.ctlMesh, 'M', () => { app.mesh = this.scope.mesh = !this.scope.mesh; });
+    this.hudBtn = btn('HUD', 'H', () => { app.hud = this.scope.hud = !this.scope.hud; this.stageEl.classList.toggle('hud-hidden', !app.hud); });
+    const controls = h('div', { class: 'controls' },
+      btn('◀◀', '←', () => this.scope.prev()), this.playBtn, btn('▶▶', '→', () => this.scope.next()),
+      h('span', { class: 'ctl-sep' }), this.meshBtn, this.hudBtn,
+    );
+    const trackBox = h('div', { class: 'track' }, h('div', { class: 'hd' }, h('span', { class: 'label' }, T.audioLevel), controls, h('span', { class: 'label keys', style: 'color:var(--dim)' }, T.keys)), this.track);
     root.append(h('div', { class: 'observe' }, this.stageEl, this.side, trackBox));
 
     this.scope = new Scope(canvas, this.video, a);
@@ -79,13 +93,20 @@ export class ObserveScreen implements Screen {
   }
 
   private onKey(e: KeyboardEvent) {
-    if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
-    const k = e.key.toLowerCase();
-    if (e.code === 'Space') { e.preventDefault(); this.scope.togglePause(); }
-    else if (k === 'arrowright') { e.preventDefault(); this.scope.next(); }
-    else if (k === 'arrowleft') { e.preventDefault(); this.scope.prev(); }
-    else if (k === 'm') { app.mesh = this.scope.mesh = !this.scope.mesh; }
-    else if (k === 'h') {
+    const tag = (e.target as HTMLElement)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return;
+    // e.code is the physical key, so shortcuts also work with a Russian or Armenian layout
+    const c = e.code;
+    const handled = ['Space', 'ArrowRight', 'ArrowLeft', 'KeyM', 'KeyH'].includes(c);
+    if (!handled) return;
+    e.preventDefault();
+    // a focused button would otherwise also be "clicked" by Space on keyup
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    if (c === 'Space') this.scope.togglePause();
+    else if (c === 'ArrowRight') this.scope.next();
+    else if (c === 'ArrowLeft') this.scope.prev();
+    else if (c === 'KeyM') { app.mesh = this.scope.mesh = !this.scope.mesh; }
+    else if (c === 'KeyH') {
       app.hud = this.scope.hud = !this.scope.hud;
       this.stageEl.classList.toggle('hud-hidden', !app.hud);
     }
@@ -93,6 +114,10 @@ export class ObserveScreen implements Screen {
 
   private loop = (now: number) => {
     const st = this.scope.state();
+    const playTxt = st.paused ? '▶' : '❚❚';
+    if (this.playBtn.textContent !== playTxt) this.playBtn.textContent = playTxt;
+    this.meshBtn.classList.toggle('on', this.scope.mesh);
+    this.hudBtn.classList.toggle('on', this.scope.hud);
     if (this.resumeEl && st.mode === 'freeze') {
       const rem = st.phase === 'zoomOut' ? 0 : st.remaining;
       this.resumeEl.txt.textContent = st.paused ? `❚❚ ${t().paused}` : `${t().resumes} ${rem.toFixed(1)} s`;

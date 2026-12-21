@@ -49,17 +49,30 @@ async function create<T>(fn: (delegate: 'GPU' | 'CPU') => Promise<T>): Promise<T
   (self as unknown as { ModuleFactory: unknown }).ModuleFactory = mod.default;
 };
 
+let fileset: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>> | null = null;
+
 async function init(wasmBase: string) {
-  let fileset;
   try {
     fileset = await FilesetResolver.forVisionTasks(wasmBase, true);
   } catch {
     fileset = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm', true);
   }
   useGpu = hasHardwareGl();
+  await build();
+  crop = new OffscreenCanvas(384, 384);
+  cropCtx = crop.getContext('2d', { willReadFrequently: false })!;
+  post({ type: 'ready', delegate: useGpu ? 'GPU' : 'CPU' });
+}
+
+/** (re)create the three trackers; called again with useGpu = false if the GPU path fails mid-scan */
+async function build() {
+  face?.close(); hands?.close(); pose?.close();
+  face = hands = pose = null;
+  lastTs = -1;
+  const fs = fileset!;
   post({ type: 'log', msg: `LOADING FACIAL MESH MODEL (${useGpu ? 'GPU' : 'CPU'} DELEGATE)` });
   face = await create((delegate) =>
-    FaceLandmarker.createFromOptions(fileset, {
+    FaceLandmarker.createFromOptions(fs, {
       baseOptions: { modelAssetPath: MODELS.face, delegate },
       runningMode: 'IMAGE',
       numFaces: 1,
@@ -71,7 +84,7 @@ async function init(wasmBase: string) {
   );
   post({ type: 'log', msg: 'LOADING HAND TRACKER' });
   hands = await create((delegate) =>
-    HandLandmarker.createFromOptions(fileset, {
+    HandLandmarker.createFromOptions(fs, {
       baseOptions: { modelAssetPath: MODELS.hand, delegate },
       runningMode: 'VIDEO',
       numHands: 2,
@@ -80,15 +93,12 @@ async function init(wasmBase: string) {
   );
   post({ type: 'log', msg: 'LOADING POSE SKELETON' });
   pose = await create((delegate) =>
-    PoseLandmarker.createFromOptions(fileset, {
+    PoseLandmarker.createFromOptions(fs, {
       baseOptions: { modelAssetPath: MODELS.pose, delegate },
       runningMode: 'VIDEO',
       numPoses: 1,
     }),
   );
-  crop = new OffscreenCanvas(384, 384);
-  cropCtx = crop.getContext('2d', { willReadFrequently: false })!;
-  post({ type: 'ready' });
 }
 
 function post(msg: unknown, transfer: Transferable[] = []) {
@@ -228,7 +238,18 @@ self.onmessage = async (e: MessageEvent) => {
   const m = e.data;
   try {
     if (m.type === 'init') await init(m.wasmBase);
-    else if (m.type === 'frame') processFrame(m.t, m.idx, m.bitmap);
+    else if (m.type === 'frame') {
+      try {
+        processFrame(m.t, m.idx, m.bitmap);
+      } catch (err) {
+        if (!useGpu) throw err;
+        // GPU delegate failed on a real frame: rebuild everything on the CPU and retry this frame once
+        useGpu = false;
+        post({ type: 'log', msg: `GPU TRACKING FAILED (${err instanceof Error ? err.message : err}) — SWITCHING TO CPU`, cls: 'wr' });
+        await build();
+        processFrame(m.t, m.idx, m.bitmap);
+      }
+    }
     else if (m.type === 'reset') {
       lastFaceBox = null;
       lastTs = -1;
